@@ -40,6 +40,7 @@ pub fn cue_iso_reference(cue: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 const MAGIC: &[u8; 8] = b"PS3ZISO1";
+const PS2_MAGIC: &[u8; 8] = b"PS2ZISO1";
 const HEADER: u64 = 8 + 8 + 2 + 32;
 
 #[derive(Debug, Clone, Serialize)]
@@ -245,11 +246,22 @@ fn disc_sfo(path: &Path) -> Option<(Option<String>, Option<String>)> {
     }
     Some((title, id))
 }
+fn prefer_game_title(sfo: Option<String>, catalog: Option<String>) -> Option<String> {
+    sfo.filter(|title| !title.trim().is_empty() && !title.trim().eq_ignore_ascii_case("Install Disc"))
+        .or(catalog)
+}
+
 pub fn inspect(path: &Path) -> Result<Ps3Info, String> {
     if !is_ps3_iso(path)? {
         return Err("PS3 disc markers were not found in this ISO".into());
     }
     let sfo = disc_sfo(path);
+    let title_id = disc_title_id(path).or_else(|| sfo.as_ref().and_then(|(_, id)| id.clone()));
+    let catalog = title_id.as_deref().and_then(|id| {
+        crate::disc_database::title_by_id("PlayStation 3", id)
+            .or_else(|| (id == "BLJM85001").then(|| "Monster Hunter Portable 3rd HD".into()))
+    });
+    let title = prefer_game_title(sfo.and_then(|(title, _)| title), catalog);
     Ok(Ps3Info {
         path: path.display().to_string(),
         platform: "PlayStation 3".into(),
@@ -259,17 +271,19 @@ pub fn inspect(path: &Path) -> Result<Ps3Info, String> {
         original_size: fs::metadata(path).map_err(fail)?.len(),
         archive_size: None,
         sha256: None,
-        title_id: disc_title_id(path).or_else(|| sfo.as_ref().and_then(|(_, id)| id.clone())),
-        title: sfo.and_then(|(title, _)| title),
+        title_id,
+        title,
         confidence: "disc header and ISO 9660 filesystem".into(),
     })
 }
 fn read_header(f: &mut File, path: &Path) -> Result<(Ps3Info, [u8; 32]), String> {
     let mut magic = [0u8; 8];
     f.read_exact(&mut magic).map_err(fail)?;
-    if &magic != MAGIC {
-        return Err("Invalid PS3Z archive header".into());
-    }
+    let (platform, media, format) = match &magic {
+        MAGIC => ("PlayStation 3", "Blu-ray", "PS3Z"),
+        PS2_MAGIC => ("PlayStation 2", "DVD-ROM", "PS2Z"),
+        _ => return Err("Invalid PlayStation ISO archive header".into()),
+    };
     let mut n = [0u8; 8];
     f.read_exact(&mut n).map_err(fail)?;
     let original_size = u64::from_le_bytes(n);
@@ -289,14 +303,14 @@ fn read_header(f: &mut File, path: &Path) -> Result<(Ps3Info, [u8; 32]), String>
     }
     let archive_size = fs::metadata(path).map_err(fail)?.len();
     if archive_size <= HEADER + name_len as u64 {
-        return Err("Truncated PS3Z archive".into());
+        return Err("Truncated PlayStation ISO archive".into());
     }
     Ok((
         Ps3Info {
             path: path.display().to_string(),
-            platform: "PlayStation 3".into(),
-            media: "Blu-ray".into(),
-            format: "PS3Z".into(),
+            platform: platform.into(),
+            media: media.into(),
+            format: format.into(),
             original_name: name,
             original_size,
             archive_size: Some(archive_size),
@@ -384,7 +398,34 @@ pub fn extract(path: &Path, folder: &Path, cancel: &AtomicBool) -> Result<Ps3Rep
     })
 }
 pub fn compress(input: &Path, output: &Path, cancel: &AtomicBool) -> Result<Ps3Report, String> {
-    let mut info = inspect(input)?;
+    compress_iso(input, output, cancel, inspect(input)?, MAGIC, "PS3Z")
+}
+
+pub fn compress_ps2_iso(input: &Path, output: &Path, cancel: &AtomicBool) -> Result<Ps3Report, String> {
+    let source = crate::ps2::inspect(input, None)?;
+    if source.format != "ISO" || source.platform != "PlayStation 2" {
+        return Err("PS2Z requires a PS2 DVD ISO with a detectable BOOT2 entry".into());
+    }
+    let info = Ps3Info {
+        path: source.path,
+        platform: source.platform,
+        media: source.media,
+        format: source.format,
+        original_name: safe_name(input)?,
+        original_size: source.original_size,
+        archive_size: None,
+        sha256: None,
+        title_id: source.serial,
+        title: source.title,
+        confidence: source.confidence,
+    };
+    compress_iso(input, output, cancel, info, PS2_MAGIC, "PS2Z")
+}
+
+fn compress_iso(
+    input: &Path, output: &Path, cancel: &AtomicBool, mut info: Ps3Info,
+    magic: &[u8; 8], archive_format: &str,
+) -> Result<Ps3Report, String> {
     if output.exists() {
         return Err("Archive already exists".into());
     }
@@ -394,14 +435,14 @@ pub fn compress(input: &Path, output: &Path, cancel: &AtomicBool) -> Result<Ps3R
         return Err("Source filename is too long".into());
     }
     let mut source = File::open(input).map_err(fail)?;
-    let temp = output.with_extension(format!("ps3z.partial-{}", std::process::id()));
+    let temp = output.with_extension(format!("{}.partial-{}", archive_format.to_ascii_lowercase(), std::process::id()));
     let mut dest = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp)
         .map_err(|e| format!("Cannot create temporary archive: {e}"))?;
     let result = (|| {
-        dest.write_all(MAGIC).map_err(fail)?;
+        dest.write_all(magic).map_err(fail)?;
         dest.write_all(&info.original_size.to_le_bytes())
             .map_err(fail)?;
         dest.write_all(&(name.len() as u16).to_le_bytes())
@@ -444,7 +485,7 @@ pub fn compress(input: &Path, output: &Path, cancel: &AtomicBool) -> Result<Ps3R
     })?;
     info.archive_size = Some(fs::metadata(output).map_err(fail)?.len());
     info.sha256 = Some(hex::encode(original_hash));
-    info.format = "PS3Z".into();
+    info.format = archive_format.into();
     info.confidence = "exact restoration verified".into();
     Ok(Ps3Report {
         info,
@@ -455,6 +496,14 @@ pub fn compress(input: &Path, output: &Path, cancel: &AtomicBool) -> Result<Ps3R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn install_disc_uses_the_identified_title() {
+        assert_eq!(prefer_game_title(Some("Install Disc".into()), Some("Monster Hunter Portable 3rd HD".into())).as_deref(),
+            Some("Monster Hunter Portable 3rd HD"));
+        assert_eq!(prefer_game_title(Some("Game from SFO".into()), Some("Catalog name".into())).as_deref(),
+            Some("Game from SFO"));
+    }
+
     #[test]
     fn cue_can_locate_one_iso_without_claiming_its_platform() {
         let root = std::env::temp_dir().join(format!("ps3-cue-test-{}", std::process::id()));

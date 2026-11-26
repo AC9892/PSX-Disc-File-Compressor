@@ -92,6 +92,14 @@ fn iso_metadata(path: &Path, sector_size: u64, data_start: u64) -> (Option<Strin
 }
 
 pub fn inspect(path: &Path, selected_bin: Option<&Path>) -> Result<DiscSource,String> {
+    let mut source = inspect_image(path, selected_bin)?;
+    if source.platform == "PlayStation 2" && source.title.is_none() {
+        source.title = source.serial.as_deref().and_then(crate::disc_database::ps2_title);
+    }
+    Ok(source)
+}
+
+fn inspect_image(path: &Path, selected_bin: Option<&Path>) -> Result<DiscSource,String> {
     if !path.is_file() { return Err("Source image is missing".into()) }
     let ext=path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "cue" {
@@ -249,6 +257,22 @@ mod tests {
     }
 
     #[test]
+    fn ps2z_iso_round_trips_without_chdman() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("Game.iso");
+        fs::rename(fixture("BOOT2"), &source).unwrap();
+        let archive = workspace.path().join("Game.ps2z");
+        let restored = workspace.path().join("restored");
+        fs::create_dir(&restored).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let report = crate::ps3::compress_ps2_iso(&source, &archive, &cancel).unwrap();
+        assert_eq!(report.info.format, "PS2Z");
+        assert_eq!(crate::ps3::verify(&archive, &cancel).unwrap().info.platform, "PlayStation 2");
+        crate::ps3::extract(&archive, &restored, &cancel).unwrap();
+        assert_eq!(fs::read(restored.join("Game.iso")).unwrap(), fs::read(source).unwrap());
+    }
+
+    #[test]
     fn ps2_detection_uses_boot2_inside_disc_not_extension() {
         let path=fixture("BOOT2");
         let found=inspect(&path,None).unwrap();
@@ -301,6 +325,9 @@ mod tests {
         assert_eq!(found.media,"DVD-ROM");
         assert_eq!(found.format,"ISO");
         assert!(found.serial.is_some());
+        if let Ok(expected) = std::env::var("PS2_TEST_TITLE") {
+            assert_eq!(found.title.as_deref(), Some(expected.as_str()));
+        }
     }
 
     #[test]

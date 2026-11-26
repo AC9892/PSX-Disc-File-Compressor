@@ -1,4 +1,4 @@
-use px1_core::{self as px, container::{source_info_with_bin, compress_with_bin_strategy, compress_with_bin_combined}, DiscInfo, Manifest, Report};
+use px1_core::{self as px, container::{source_info_for_layout, compress_with_bin_strategy, compress_with_bin_combined}, DiscInfo, Manifest, Report};
 use std::{fs::OpenOptions, io::Write, path::PathBuf, sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use tauri::{Emitter, State};
 use crate::ps2::{self, DiscSource, ChdReport};
@@ -87,11 +87,34 @@ fn start(state: &JobState) -> Result<(BusyGuard,Arc<AtomicBool>),String> {
     Ok((BusyGuard(state.busy.clone()),state.cancel.clone()))
 }
 
+fn fill_ps1_title(disc: &mut px1_core::metadata::DiscMetadata) {
+    if disc.title.is_none() && disc.platform.as_deref() == Some("PlayStation") {
+        if let Some(serial) = disc.serial.as_deref() {
+            let (title, number) = crate::disc_database::serial_title(serial);
+            disc.title = title;
+            disc.disc_number = disc.disc_number.or(number);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn inspect_cue(path: String, bin_path: Option<String>) -> Result<DiscInfo,String> {
     tauri::async_runtime::spawn_blocking(move || {
         let selected = bin_path.map(PathBuf::from);
-        source_info_with_bin(&PathBuf::from(path), selected.as_deref())
+        let path = PathBuf::from(path);
+        let layout = px1_core::cue::parse_layout(&path, selected.as_deref())?;
+        let mut source = source_info_for_layout(&path, &layout)?;
+        if source.disc.platform.as_deref() != Some("PlayStation 2") {
+            let result = crate::disc_database::identify(&layout, &source.disc, &AtomicBool::new(false))?;
+            if let Some(serial) = result.serial {
+                source.disc.region = px1_core::metadata::serial_from_executable(&serial).map(|(_, region)| region.into());
+                source.disc.serial = Some(serial);
+            }
+            if result.source == "Exact database hash" { source.disc.platform = Some("PlayStation".into()); }
+            source.disc.title = result.title;
+            source.disc.disc_number = result.disc_number;
+        }
+        Ok(source)
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -101,7 +124,8 @@ pub struct Px1Info { manifest: Manifest, px1_size: u64, container_sha256: String
 #[tauri::command]
 pub async fn inspect_px1(path: String) -> Result<Px1Info,String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (manifest,px1_size,container_sha256)=px::inspect(&PathBuf::from(path))?;
+        let (mut manifest,px1_size,container_sha256)=px::inspect(&PathBuf::from(path))?;
+        fill_ps1_title(&mut manifest.disc);
         Ok(Px1Info{manifest,px1_size,container_sha256})
     }).await.map_err(|e|e.to_string())?
 }
@@ -146,4 +170,174 @@ pub async fn verify_disc(app: tauri::AppHandle, state: State<'_,JobState>, path:
         let _guard=guard;
         px::verify(&PathBuf::from(path),&cancel,|p| { let _=app.emit("px1-progress",p); })
     }).await.map_err(|e|format!("Worker failed: {e}"))?
+}
+#[tauri::command]
+pub fn inspect_ps1z(path: PathBuf) -> Result<crate::two_rt::Manifest, String> {
+    crate::ps1z::inspect(&path)
+}
+
+#[tauri::command]
+pub async fn compress_ps1z(
+    app: tauri::AppHandle, state: State<'_, JobState>, paths: Vec<PathBuf>,
+    output_path: PathBuf, title: String, signing_key: Option<PathBuf>,
+) -> Result<crate::two_rt::Manifest, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::ps1z::compress(&paths, &output_path, title, signing_key.as_deref(), &cancel, |progress| {
+            let _ = app.emit("px1-progress", progress);
+        })
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn verify_ps1z(
+    app: tauri::AppHandle, state: State<'_, JobState>, path: PathBuf,
+) -> Result<crate::two_rt::Manifest, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::ps1z::verify(&path, &cancel, |progress| { let _ = app.emit("px1-progress", progress); })
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn extract_ps1z(
+    app: tauri::AppHandle, state: State<'_, JobState>, path: PathBuf,
+    output_dir: PathBuf, disc_number: Option<u16>,
+) -> Result<PathBuf, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::ps1z::extract(&path, &output_dir, disc_number, &cancel, |progress| {
+            let _ = app.emit("px1-progress", progress);
+        })
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+pub async fn identify_ps1_discs(
+    state: State<'_, JobState>, paths: Vec<PathBuf>,
+) -> Result<Vec<crate::disc_database::Identification>, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::disc_database::identify_discs(&paths, &cancel)
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+pub async fn compress_ps2z(
+    state: State<'_, JobState>, path: PathBuf, output_path: PathBuf,
+) -> Result<Ps3Report, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        ps3::compress_ps2_iso(&path, &output_path, &cancel)
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+pub async fn pclz_input(path: PathBuf, bin: Option<PathBuf>) -> Result<crate::pclz::InputInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::pclz::inspect_input(&path, bin.as_deref()))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pclz_inspect(path: PathBuf) -> Result<crate::pclz::Info, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::pclz::inspect(&path))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pclz_compress(
+    app: tauri::AppHandle, state: State<'_, JobState>, name: String,
+    games: Vec<crate::pclz::GameInput>, output: PathBuf,
+) -> Result<crate::pclz::Info, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::pclz::compress(name, games, &output, &cancel, |update| {
+            let _ = app.emit("px1-progress", update);
+        })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pclz_process(
+    app: tauri::AppHandle, state: State<'_, JobState>, path: PathBuf,
+    selection: crate::pclz::Selection, destination: Option<PathBuf>,
+) -> Result<crate::pclz::Restored, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::pclz::process(&path, selection, destination.as_deref(), &cancel, |update| {
+            let _ = app.emit("px1-progress", update);
+        })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pclz_cert_view(path: PathBuf, password: Option<String>) -> Result<Vec<crate::pclz_certificate::Highlight>, String> {
+    let password = password.map(zeroize::Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move ||
+        crate::pclz_certificate::view(&path, password.as_deref().map(String::as_str))
+    ).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pclz_cert_write(
+    app: tauri::AppHandle, state: State<'_, JobState>, path: PathBuf, output: PathBuf,
+    storage: u8, password: Option<String>,
+) -> Result<(), String> {
+    let (guard, cancel) = start(&state)?;
+    let password = password.map(zeroize::Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::pclz_certificate::write(&path, &output, storage, password.as_deref().map(String::as_str), &cancel, |update| {
+            let _ = app.emit("px1-progress", update);
+        })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pclz_cert_verify(
+    state: State<'_, JobState>, path: PathBuf, certificate: PathBuf, password: Option<String>,
+) -> Result<(), String> {
+    let (guard, cancel) = start(&state)?;
+    let password = password.map(zeroize::Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::pclz_certificate::verify(&certificate, &path, password.as_deref().map(String::as_str), &cancel)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pclz_cert_convert(
+    state: State<'_, JobState>, path: PathBuf, output: PathBuf, plain: bool,
+    password: Option<String>,
+) -> Result<(), String> {
+    let (guard, cancel) = start(&state)?;
+    let password = password.map(zeroize::Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::pclz_certificate::convert(&path, &output, plain, password.as_deref().map(String::as_str), &cancel)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn collection_background(root: PathBuf, platform: String, serial: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::artwork::collection_background(&root, &platform, &serial))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_ps1_manifest(
+    app: tauri::AppHandle, state: State<'_, JobState>, paths: Vec<PathBuf>,
+    output_path: PathBuf, title: String, signing_key: Option<PathBuf>,
+) -> Result<crate::two_rt::Manifest, String> {
+    let (guard, cancel) = start(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        crate::ps1z::export_manifest(&paths, &output_path, title, signing_key.as_deref(), &cancel, |event| {
+            let _ = app.emit("px1-progress", event);
+        })
+    }).await.map_err(|error| error.to_string())?
 }

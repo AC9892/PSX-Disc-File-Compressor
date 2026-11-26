@@ -21,6 +21,7 @@ fn write_sector(image: &mut [u8], number: usize, payload: &[u8]) {
     image[base+1..base+11].fill(0xff);
     image[base+11]=0;
     image[base+15]=2;
+    image[base+16..base+24].fill(0);
     image[base+24..base+24+payload.len()].copy_from_slice(payload);
 }
 

@@ -99,3 +99,67 @@ footer { flex: none; border-top: 1px solid #55585d; }
 pre { height: 112px; overflow: auto; margin: 6px 0 0; padding: 5px 7px; color: #cbcccd; background: #1d1f21; border: 1px solid #484a4e; font: 12px/1.4 Consolas, monospace; white-space: pre-wrap; }
 .statusbar { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 2px 8px 2px 12px; color: #c9cbcd; background: #2d2f32; }
 .statusbar button { min-height: 22px; padding: 0 8px; }
+
+/* Collection workspace */
+.collectionPane { margin: 4px 0 12px; }
+.collectionViewActions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+.collectionArchiveHeader { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.collectionArchiveHeader span { color: #bdc6cf; font-size: 11px; }
+.collectionFileHash { display: block; color: #9baab9; font-size: 11px; overflow-wrap: anywhere; }
+.collectionFileActions { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 6px; }
+.collectionBanner > button:not(.collectionBannerMain) { margin-right: 7px; }
+.collectionToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.collectionToolbar input { flex: 1 1 160px; min-width: 0; }
+.collectionStats { margin: 9px 0; color: #c6cbd2; }
+.collectionList { min-height: 120px; max-height: clamp(170px, 48vh, 540px); overflow: auto; padding: 0 5px 10px 0; scrollbar-gutter: stable; }
+.collectionList article + article { margin-top: 7px; }
+.collectionBanner { background: linear-gradient(90deg,var(--collection-accent,#34373c),#292b2e 74%); border: 1px solid #51565c; border-radius: 4px; display: flex; align-items: center; min-height: 70px; position: relative; }
+.collectionBanner.hasLandscape { background: linear-gradient(90deg,#161a20b3 0%,#212429e8 48%,#292b2e 76%),var(--collection-landscape) left center / min(64%, 450px) auto no-repeat,#292b2e; }
+.collectionBanner:hover, .collectionBanner:focus-within { border-color: #85909e; }
+button.collectionBannerMain { display: grid; grid-template-columns: 48px minmax(0,1fr) auto 14px; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 68px; background: transparent; border: 0; text-align: left; padding: 9px 10px; }
+button.collectionBannerMain:hover:enabled { background: #ffffff0c; }
+.collectionThumb { display: flex; align-items: center; justify-content: center; overflow: hidden; width: 48px; height: 48px; color: #bec9d5; background: #222830; border: 1px solid #ffffff26; border-radius: 3px; font-size: 11px; }
+.collectionThumb img { width: 100%; height: 100%; max-width: 48px; max-height: 48px; object-fit: contain; display: block; }
+.collectionBannerCopy, .collectionBannerStatus { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.collectionBannerCopy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.collectionBannerCopy span, .collectionBannerStatus span, .collectionDisc span { color: #bdc6cf; font-size: 11px; }
+.collectionBannerStatus { text-align: right; white-space: nowrap; }
+.collectionMenu { margin-right: 10px; position: relative; }
+.collectionMenu > summary { list-style: none; padding: 3px 7px; border-radius: 3px; border: 1px solid #737d87; background: #30343a; font-size: 15px; line-height: 18px; }
+.collectionMenu > summary::-webkit-details-marker { display: none; }
+.collectionMenu[open] > div { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; display: grid; gap: 4px; width: max-content; max-width: 235px; padding: 6px; background: #25272a; border: 1px solid #666e77; border-radius: 3px; box-shadow: 0 6px 18px #1118; }
+.collectionMenu[open] > div > button { text-align: left; }
+.collectionRename, .collectionMedia { padding: 8px 8px 6px 19px; }
+.collectionRename { display: flex; gap: 5px; }
+.collectionRename input { flex: 1; min-width: 0; }
+.collectionDisc { display: flex; align-items: start; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid #40454a; }
+.collectionDisc div:first-child { display: grid; color: #e1e5e9; overflow-wrap: anywhere; }
+.collectionDisc div:last-child { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.collectionDisc ul { margin: 4px 0; padding-left: 19px; color: #bec8d2; }
+.collectionMedia > button { margin-top: 6px; }
+.collectionOutput { margin-top: 8px; }
+.collectionOutput .pathfield { grid-template-columns: 68px minmax(0,1fr) auto; }
+.collectionOutput .pathfield button { width: auto; min-width: 64px; padding: 2px 10px; font-size: inherit; }
+.collectionOptions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; margin: 9px 0; }
+.collectionOptions label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.collectionOptions input[type="checkbox"] { margin: 0; }
+.collectionOutput .pageActions { margin: 5px 0 0; max-width: none; }
+
+#pclzCertificateDialog { width: min(740px, 90vw); max-height: 86vh; overflow: auto; }
+.certificateSource { overflow: auto; max-height: 56vh; white-space: pre; }
+.cert-boundary { color: #49CF48; }
+.cert-section { color: #C95AE8; }
+.cert-game { color: #79E9AC; }
+.cert-media { color: #E34B9F; }
+.cert-type { color: #8B7CE8; }
+.cert-metadata { color: #E45D65; }
+.cert-integrity { color: #65C8F2; }
+.cert-assign { color: #B5D94C; }
+.cert-reference { color: #E6E6E6; }
+.cert-required { color: #F58042; }
+.cert-optional { color: #F2C14E; }
+.cert-string { color: #CE9178; }
+.cert-integer { color: #B5CEA8; }
+.cert-boolean, .cert-null { color: #569CD6; }
+.cert-hash { color: #9CDCFE; }
+.cert-escape { color: #D7BA7D; }

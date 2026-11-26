@@ -18,7 +18,9 @@ pub struct ArtworkStats {
 /// This only selects an existing directory; it does not move or modify artwork.
 pub fn nearby_collection(executable: &Path) -> Option<PathBuf> {
     for ancestor in executable.parent()?.ancestors().take(6) {
-        if ancestor.parent().is_none() { continue; }
+        if ancestor.parent().is_none() {
+            continue;
+        }
         let folder = ancestor.join("artwork");
         if folder.join("ps1/default").is_dir() && folder.join("ps2/default").is_dir() {
             return Some(folder);
@@ -53,6 +55,7 @@ fn kind(platform: &str, variant: &str) -> Result<(&'static str, &'static str), S
                 "default"
             }
         }
+        "3d" if p != "ps3" => "3d",
         _ => return Err("Unsupported cover style".into()),
     };
     Ok((p, v))
@@ -95,16 +98,33 @@ pub fn lookup_with_source(
 ) -> Result<Option<String>, String> {
     let id = valid_id(serial)?;
     let (platform, variant) = kind(platform, variant)?;
+    if variant == "3d" {
+        let manual = lookup_with_source(root, platform, "default", serial, thumbnail, true)?;
+        if manual.is_some() || manual_only {
+            return Ok(manual);
+        }
+    }
     let paths = [
-        (local_path(root, platform, variant, &id, thumbnail, true), true),
-        (local_path(root, platform, variant, &id, thumbnail, false), false),
+        (
+            local_path(root, platform, variant, &id, thumbnail, true),
+            true,
+        ),
+        (
+            local_path(root, platform, variant, &id, thumbnail, false),
+            false,
+        ),
         (library_path(root, platform, variant, &id, thumbnail), false),
         (local_path(root, platform, variant, &id, false, true), true),
-        (local_path(root, platform, variant, &id, false, false), false),
+        (
+            local_path(root, platform, variant, &id, false, false),
+            false,
+        ),
         (library_path(root, platform, variant, &id, false), false),
     ];
     for (path, manual) in paths {
-        if manual_only && !manual { continue; }
+        if manual_only && !manual {
+            continue;
+        }
         if path.is_file() {
             if fs::metadata(&path).map_err(|e| e.to_string())?.len() > 8 * 1024 * 1024 {
                 return Err("Artwork file exceeds 8 MiB".into());
@@ -116,11 +136,59 @@ pub fn lookup_with_source(
             )));
         }
     }
+    if variant == "3d" {
+        return lookup_with_source(root, platform, "default", serial, thumbnail, false);
+    }
     Ok(None)
 }
+pub fn collection_background(
+    root: &Path,
+    platform: &str,
+    serial: &str,
+) -> Result<Option<String>, String> {
+    let (platform, _) = kind(platform, "default")?;
+    let id = valid_id(serial)?;
+    for path in [
+        local_path(root, platform, "backgrounds", &id, false, false),
+        library_path(root, platform, "backgrounds", &id, false),
+    ] {
+        if !path.is_file()
+            || fs::metadata(&path).map_err(|e| e.to_string())?.len() > 8 * 1024 * 1024
+        {
+            continue;
+        }
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        let Ok(reader) = ImageReader::new(Cursor::new(&bytes)).with_guessed_format() else {
+            continue;
+        };
+        let Ok((width, height)) = reader.into_dimensions() else {
+            continue;
+        };
+        if height == 0 || u64::from(width) * 2 < u64::from(height) * 3 || width.max(height) > 4096 {
+            continue;
+        }
+        let Ok(image) = image::load_from_memory(&bytes) else {
+            continue;
+        };
+        let thumbnail = image.thumbnail(640, 360).to_rgba8();
+        let webp =
+            webp::Encoder::from_rgba(thumbnail.as_raw(), thumbnail.width(), thumbnail.height())
+                .encode(76.0);
+        if !webp.is_empty() {
+            return Ok(Some(format!(
+                "data:image/webp;base64,{}",
+                STANDARD.encode(&*webp)
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn library_path(root: &Path, platform: &str, variant: &str, id: &str, thumb: bool) -> PathBuf {
     let mut path = root.to_path_buf();
-    if thumb { path.push("thumbnails"); }
+    if thumb {
+        path.push("thumbnails");
+    }
     path.push(platform);
     path.push("library");
     path.push(variant);
@@ -236,13 +304,22 @@ pub fn stats(root: &Path) -> Result<ArtworkStats, String> {
     Ok(result)
 }
 fn clear_files(folder: &Path, count: &mut u64) -> Result<(), String> {
-    if !folder.is_dir() { return Ok(()); }
+    if !folder.is_dir() {
+        return Ok(());
+    }
     for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_symlink() { continue; }
-        if kind.is_dir() { clear_files(&entry.path(), count)?; }
-        else if kind.is_file() && entry.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("webp") || e.eq_ignore_ascii_case("missing")) {
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            clear_files(&entry.path(), count)?;
+        } else if kind.is_file()
+            && entry.path().extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("webp") || e.eq_ignore_ascii_case("missing")
+            })
+        {
             fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
             *count += 1;
         }
@@ -254,10 +331,16 @@ pub fn clear_cache(root: &Path) -> Result<u64, String> {
     let mut count = 0;
     for platform in ["ps1", "ps2", "ps3"] {
         clear_files(&root.join(platform).join("manual"), &mut count)?;
-        clear_files(&root.join("thumbnails").join(platform).join("manual"), &mut count)?;
+        clear_files(
+            &root.join("thumbnails").join(platform).join("manual"),
+            &mut count,
+        )?;
     }
     clear_files(&root.join("ps3").join("covers"), &mut count)?;
-    clear_files(&root.join("thumbnails").join("ps3").join("covers"), &mut count)?;
+    clear_files(
+        &root.join("thumbnails").join("ps3").join("covers"),
+        &mut count,
+    )?;
     Ok(count)
 }
 pub fn download_ps3(root: &Path, title_id: &str) -> Result<Option<String>, String> {
@@ -351,8 +434,37 @@ mod tests {
     fn ids_and_paths_are_confined() {
         assert!(valid_id("SLUS-00892").is_ok());
         assert!(valid_id("..\\bad").is_err());
-        assert!(kind("ps1", "3d").is_err());
+        assert_eq!(kind("ps1", "3d").unwrap(), ("ps1", "3d"));
         assert!(kind("ps3", "3d").is_err());
+    }
+    #[test]
+    fn collection_background_requires_landscape_and_preserves_orientation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let folder = root.join("ps2/backgrounds");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("SLUS-21678.webp");
+        let portrait = image::RgbaImage::from_pixel(100, 180, image::Rgba([200, 10, 30, 255]));
+        portrait.save(&path).unwrap();
+        assert!(collection_background(root, "ps2", "SLUS-21678")
+            .unwrap()
+            .is_none());
+        let landscape = image::RgbaImage::from_fn(900, 450, |x, _| {
+            if x < 450 {
+                image::Rgba([200, 10, 30, 255])
+            } else {
+                image::Rgba([10, 20, 200, 255])
+            }
+        });
+        landscape.save(path).unwrap();
+        let url = collection_background(root, "ps2", "SLUS-21678")
+            .unwrap()
+            .unwrap();
+        let bytes = STANDARD.decode(url.split_once(',').unwrap().1).unwrap();
+        let bitmap = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(bitmap.dimensions(), (640, 320));
+        assert!(bitmap.get_pixel(4, 4)[0] > bitmap.get_pixel(4, 4)[2]);
+        assert!(bitmap.get_pixel(636, 4)[2] > bitmap.get_pixel(636, 4)[0]);
     }
     #[test]
     fn portable_build_finds_separate_artwork() {
@@ -397,7 +509,9 @@ mod tests {
         assert_eq!(clear_cache(&root).unwrap(), 2);
         assert!(root.join("ps1/default/SLUS-00892.webp").exists());
         assert!(root.join("ps3/library/covers/BLUS30196.webp").exists());
-        assert!(lookup(&root, "ps3", "covers", "BLUS30196", false).unwrap().is_some());
+        assert!(lookup(&root, "ps3", "covers", "BLUS30196", false)
+            .unwrap()
+            .is_some());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -405,8 +519,14 @@ mod tests {
         let root = std::env::temp_dir().join(format!("artwork-manual-test-{}", std::process::id()));
         fs::create_dir_all(root.join("ps1/default")).unwrap();
         fs::write(root.join("ps1/default/SLUS-00892.webp"), b"collection").unwrap();
-        assert!(lookup_with_source(&root, "ps1", "default", "SLUS-00892", false, true).unwrap().is_none());
-        assert!(lookup(&root, "ps1", "default", "SLUS-00892", false).unwrap().is_some());
+        assert!(
+            lookup_with_source(&root, "ps1", "default", "SLUS-00892", false, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(lookup(&root, "ps1", "default", "SLUS-00892", false)
+            .unwrap()
+            .is_some());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

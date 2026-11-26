@@ -2,6 +2,7 @@ node_modules/
 dist/
 .test-temp/
 artwork/
+Database/
 __pycache__/
 src-tauri/target/
 px1-core/target/
@@ -15,7 +16,10 @@ src-tauri/gen/schemas/
 *.[gG][dD][iI]
 *.[pP][xX]1
 *.[pP][xX]1md
-*.[pP][sS]3[zZ]
+*.2[rR][tT]
+*.[pP][sS][123][zZ]
+*.[pP][cC][lL][zZ]
+*.ps2z.partial-*
 *.ps3z.partial-*
 *.tmp
 *.log

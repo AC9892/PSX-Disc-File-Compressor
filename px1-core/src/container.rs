@@ -30,7 +30,7 @@ pub struct Manifest {
 #[derive(Debug, Clone, Serialize)]
 pub struct DiscInfo {
     pub cue_path: String, pub bin_path: String, pub bin_size: u64, pub cue_size: u64,
-    pub referenced_bin_name: String, pub track_count: u32, pub data_track_count: u32, pub disc: DiscMetadata,
+    pub referenced_bin_name: String, pub bin_file_count: usize, pub track_count: u32, pub data_track_count: u32, pub disc: DiscMetadata,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,11 +171,30 @@ pub fn source_info(path: &Path) -> Result<DiscInfo, String> {
 }
 
 pub fn source_info_with_bin(path: &Path, selected_bin: Option<&Path>) -> Result<DiscInfo, String> {
-    let src = cue::parse_with_bin(path, selected_bin)?;
-    let bin_size = src.bin_path.metadata().map_err(|e| err("Cannot stat BIN",e))?.len();
-    validate_bin_size(bin_size)?;
-    if !safe_name(&src.referenced_bin_name) { return Err("Unsafe BIN filename in CUE".into()); }
-    Ok(DiscInfo { cue_path:src.cue_path.to_string_lossy().into(), bin_path:src.bin_path.to_string_lossy().into(), bin_size, cue_size:src.cue_bytes.len() as u64, referenced_bin_name:src.referenced_bin_name, track_count:src.track_count, data_track_count:src.data_track_count, disc:metadata::detect(&src.bin_path,src.data_track_start_sector) })
+    source_info_for_layout(path, &cue::parse_layout(path, selected_bin)?)
+}
+
+pub fn source_info_for_layout(path: &Path, layout: &cue::DiscLayout) -> Result<DiscInfo, String> {
+    let mut bin_size = 0u64;
+    for (name, bin) in &layout.files {
+        let size = bin.metadata().map_err(|e| err("Cannot stat BIN", e))?.len();
+        validate_bin_size(size)?;
+        if !safe_name(name) { return Err("Unsafe BIN filename in CUE".into()); }
+        bin_size = bin_size.checked_add(size).ok_or("Combined BIN size is too large")?;
+    }
+    let (data_file, start) = layout.data_track;
+    let (name, bin) = &layout.files[data_file];
+    Ok(DiscInfo {
+        cue_path: path.to_string_lossy().into(),
+        bin_path: bin.to_string_lossy().into(),
+        bin_size,
+        cue_size: layout.cue_bytes.len() as u64,
+        referenced_bin_name: name.clone(),
+        bin_file_count: layout.files.len(),
+        track_count: layout.track_count,
+        data_track_count: layout.data_track_count,
+        disc: metadata::detect(bin, start),
+    })
 }
 
 pub fn compress(path: &Path, output: &Path, level: i32, title: Option<String>, disc_number: Option<u32>, cancel: &AtomicBool, progress: impl Fn(Progress)) -> Result<Report, String> {
